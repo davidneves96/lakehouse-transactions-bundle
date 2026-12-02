@@ -1,39 +1,39 @@
 # Lakehouse Financial Transactions Pipeline
 
-An end-to-end Lakehouse batch pipeline built with PySpark, Delta Lake, and Databricks Asset Bundles (DABs), following the Medallion Architecture (Bronze, Silver, Gold).
+An end-to-end Lakehouse batch pipeline built with **PySpark**, **Delta Lake**, and **Databricks Asset Bundles (DABs)**, implementing the **Medallion Architecture** (Bronze, Silver, Gold) across both local environments and **Databricks Serverless Compute** with **Unity Catalog Volumes**.
 
 ---
 
 ## Architecture Overview
 
-```
+```text
 [Synthetic JSONL Data] 
        │
        ▼
-[Bronze Layer]   ── Raw ingestion, schema tracking, and transaction append
+[Bronze Layer]   ── Raw ingestion, ingestion timestamping, and source lineage (_metadata.file_path)
        │
        ▼
-[Silver Layer]   ── Deduplication, schema enforcement, and PII masking
+[Silver Layer]   ── Deduplication, type casting, SHA-256 PII masking, data quality rules, and Delta MERGE
        │
        ▼
-[Gold Layer]     ── Aggregations, business KPIs, and analytics tables
+[Gold Layer]     ── Daily business KPIs, fraud/approval metrics, partitioning (year_month), and Delta MERGE
 ```
 
-* **Data Generation:** Synthetic transactional events with UTC timestamps, merchant categorization, amounts, and customer attributes.
-* **Bronze Layer:** Ingestion of raw events directly into Delta format preserving source lineage.
-* **Silver Layer:** Data quality enforcement, deduplication, schema validation, and PII anonymization.
-* **Gold Layer:** Business-level metrics and financial summaries optimized for analytics and consumption.
+- **Data Generation (`scripts/generate_mock_data.py`):** Produces synthetic financial transaction batches in UTC JSON Lines format using `Faker`.
+- **Bronze Layer (`src/pipelines/bronze_ingestion.py`):** Appends raw events into Delta Lake format while capturing `_ingestion_timestamp` and `_source_file` lineage.
+- **Silver Layer (`src/pipelines/silver_transformation.py`):** Enforces schema types (`Decimal(18,2)`, `Timestamp`), deduplicates by `transaction_id`, hashes `customer_name` via `SHA-256`, evaluates multi-rule record validity (`is_valid`), and performs idempotent **Delta MERGE** upserts.
+- **Gold Layer (`src/pipelines/gold_aggregation.py`):** Filters valid transactions and aggregates daily financial KPIs (`total_transactions`, `total_amount`, `approved_amount`, `avg_ticket`, `total_fraud_alerts`, `unique_customers`) into a partitioned Delta table (`daily_transactions_summary`) via **Delta MERGE**.
 
 ---
 
 ## Tech Stack
 
-* **Language:** Python 3.10+
-* **Processing Engine:** Apache Spark (`pyspark==3.5.0`)
-* **Storage Layer:** Delta Lake (`delta-spark==3.2.0`)
-* **Mock Data Generator:** `faker`, `uuid`, `random`
-* **Orchestration & Packaging:** Databricks Asset Bundles (DABs)
-* **Testing:** `pytest`
+- **Language:** Python 3.10+
+- **Processing Engine:** Apache Spark (`pyspark==3.5.0`) / Databricks Serverless (`environment_version: "3"`)
+- **Storage & Governance:** Delta Lake (`delta-spark==3.2.0`) & Unity Catalog Volumes
+- **Infrastructure as Code & Orchestration:** Databricks Asset Bundles (`databricks.yml`)
+- **CI/CD & Testing:** GitHub Actions & `pytest`
+- **Synthetic Data:** `faker`
 
 ---
 
@@ -41,81 +41,108 @@ An end-to-end Lakehouse batch pipeline built with PySpark, Delta Lake, and Datab
 
 ```text
 lakehouse-transactions-bundle/
+├── .github/
+│   └── workflows/
+│       └── ci.yml                  # Automated pytest suite on push & pull requests
 ├── data/
-│   ├── raw/                   # Ignored locally; generated synthetic JSON Lines
-│   └── bronze/                # Ignored locally; Delta Lake Bronze table files
+│   ├── raw/                        # Git-ignored local raw JSONL landing zone
+│   ├── bronze/                     # Git-ignored local Bronze Delta table
+│   ├── silver/                     # Git-ignored local Silver Delta table
+│   └── gold/                       # Git-ignored local Gold Delta tables
 ├── scripts/
-│   └── generate_mock_data.py  # CLI script to generate transactional mock batches
+│   └── generate_mock_data.py       # CLI synthetic batch generator
 ├── src/
-│   ├── common/                # Shared utilities (Spark session & Delta setup)
-│   └── pipelines/             # Lakehouse pipeline modules (Bronze, Silver, Gold)
-├── tests/                     # Unit and integration tests
+│   ├── common/
+│   │   └── spark_session.py        # Hybrid SparkSession factory (Local Delta vs. Databricks Serverless)
+│   └── pipelines/
+│       ├── bronze_ingestion.py     # Raw JSONL -> Bronze Delta
+│       ├── silver_transformation.py # Bronze -> Cleaned & Deduplicated Silver Delta
+│       └── gold_aggregation.py     # Silver -> Partitioned Gold KPIs Delta
+├── tests/
+│   ├── conftest.py                 # Shared local SparkSession pytest fixture
+│   ├── test_silver_transformation.py # Unit tests for deduplication, hashing, and quality flags
+│   └── test_gold_aggregation.py    # Unit tests for filtering and KPI aggregations
 ├── .gitignore
+├── databricks.yml                  # Databricks Asset Bundle (DAB) job, environments & target configs
 ├── README.md
-└── requirements.txt
+├── requirements.txt
+├── requirements-dev.txt
+└── run_pipeline.py                 # Local end-to-end orchestrator script
 ```
 
 ---
 
-## Prerequisites
+## Running Locally
 
-* **Java:** JDK 8, 11, or 17 installed and configured (`JAVA_HOME`).
-* **Windows Environment Note:**
-  If executing natively on Windows (without WSL or Docker), Apache Spark requires the native Hadoop runtime components:
-  1. Download `winutils.exe` and `hadoop.dll` for Hadoop 3.3.x (e.g., from `cdarlint/winutils`).
-  2. Save them into a dedicated directory such as `C:\hadoop\bin`.
-  3. Configure the environment variables:
-     - Set `HADOOP_HOME=C:\hadoop`.
-     - Append `C:\hadoop\bin` to your system `PATH`.
+### 1. Prerequisites
 
----
+- **Python 3.10+** and **Java (JDK 8, 11, or 17)** configured with `JAVA_HOME`.
+- **Windows Native Execution Note:** If running natively on Windows without WSL/Docker, download `winutils.exe` and `hadoop.dll` (Hadoop 3.3.x) into `C:\hadoop\bin`, set `HADOOP_HOME=C:\hadoop`, and append `C:\hadoop\bin` to your system `PATH`.
 
-## Getting Started
-
-### 1. Environment Setup
-
-Clone the repository and set up a Python virtual environment:
+### 2. Environment Setup
 
 ```powershell
-# Create virtual environment
+# Create and activate virtual environment
 python -m venv .venv
-
-# Activate on Windows PowerShell
 .\.venv\Scripts\Activate.ps1
 
-# Install project dependencies
+# Install runtime and testing dependencies
 pip install -r requirements.txt
+pip install -r requirements-dev.txt
 ```
 
-### 2. Generate Synthetic Transaction Data
+### 3. Execute Local Pipeline & Unit Tests
 
-Run the CLI script to produce raw transactional events:
+Run the entire Medallion pipeline locally or execute each stage individually:
 
 ```powershell
-# Default run (generates records into data/raw/)
-python .\scripts\generate_mock_data.py
+# Run full local pipeline end-to-end
+python .\run_pipeline.py
 
-# Custom execution example
-python .\scripts\generate_mock_data.py --records 500 --output-dir data/raw
+# Or run individual layers
+python .\scripts\generate_mock_data.py --records 5000 --output-dir data/raw
+python .\src\pipelines\bronze_ingestion.py --input-path data/raw --output-path data/bronze
+python .\src\pipelines\silver_transformation.py --input-path data/bronze --output-path data/silver
+python .\src\pipelines\gold_aggregation.py --input-path data/silver --output-path data/gold
+
+# Run pytest unit test suite
+pytest
 ```
 
-### 3. Ingest Data to Bronze Layer
+---
 
-Run the Bronze pipeline to ingest raw JSON Lines and persist them as a Delta Lake table:
+## Deploying to Databricks (DABs + Serverless)
+
+The project uses **Databricks Asset Bundles (`databricks.yml`)** to deploy a 4-task DAG (`generate_mock_data` -> `bronze_ingestion` -> `silver_transformation` -> `gold_aggregation`) running on **Serverless Compute** and persisting Delta tables into **Unity Catalog Volumes**.
+
+### 1. Configure Unity Catalog Volume
+
+Ensure the target catalog, schema, and managed volume exist in your Databricks workspace:
+
+```sql
+CREATE SCHEMA IF NOT EXISTS workspace.transactions_lakehouse;
+CREATE VOLUME IF NOT EXISTS workspace.transactions_lakehouse.lakehouse_data;
+```
+
+### 2. Validate, Deploy & Run
+
+Authenticate via the Databricks CLI and deploy to the default `dev` target (or `-t prod` for production paths):
 
 ```powershell
-# Default execution (reads from data/raw/ and writes to data/bronze/)
-python .\src\pipelines\bronze_ingestion.py
+# Validate bundle configuration
+databricks bundle validate
 
-# CLI options check
-python .\src\pipelines\bronze_ingestion.py --help
+# Deploy workflow and source files to workspace
+databricks bundle deploy
+
+# Trigger end-to-end pipeline run on Databricks Serverless
+databricks bundle run medallion_transactions_job
 ```
 
 ---
 
 ## Conventions & Standards
 
-* **Timezone:** Strict **UTC** (`timezone.utc`) for all transactional records and event timestamps.
-* **Encoding:** Universal **UTF-8** across all file outputs and stream readers.
-* **File Formats:** Raw data saved as **JSON Lines (`.json`)**; storage layers persisted in **Delta Lake**.
-* **Commit Guidelines:** Follows the [Conventional Commits](https://www.conventionalcommits.org/) specification (`feat:`, `fix:`, `docs:`, `refactor:`, `chore:`).
+- **Timezone & Encoding:** Strict **UTC** (`timezone.utc`) timestamps and **UTF-8** encoding across all layers.
+- **Idempotency:** Both Silver (`transaction_id`) and Gold (`transaction_date`, `currency`) implement Delta Lake `MERGE` upserts to prevent duplicate records across incremental runs.
+- **Commit Guidelines:** Follows the [Conventional Commits](https://www.conventionalcommits.org/) specification (`feat:`, `fix:`, `docs:`, `test:`, `chore:`).
