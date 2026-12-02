@@ -1,0 +1,93 @@
+bundle:
+  name: dab_lakehouse
+
+variables:
+  raw_path:
+    description: "Path to the raw data"
+    default: "/Volumes/workspace/transactions_lakehouse/lakehouse_data/raw"
+
+  bronze_path:
+    description: "Path to the bronze data"
+    default: "/Volumes/workspace/transactions_lakehouse/lakehouse_data/bronze"
+
+  silver_path:
+    description: "Path to the silver data"
+    default: "/Volumes/workspace/transactions_lakehouse/lakehouse_data/silver"
+
+  gold_path:
+    description: "Path to the gold data"
+    default: "/Volumes/workspace/transactions_lakehouse/lakehouse_data/gold"
+
+resources:
+  jobs:
+    medallion_transactions_job:
+      name: "Medallion Financial Transactions Pipeline"
+      # environment_key is always needed if running in a Serverless mode workspace
+      environments:
+        - environment_key: &default_env default_python_env
+          spec:
+            environment_version: "3"
+            dependencies:
+              - faker
+
+      tasks:
+        - task_key: generate_mock_data
+          environment_key: *default_env
+          spark_python_task:
+            python_file: ./scripts/generate_mock_data.py
+            parameters:
+              - "--output-dir"
+              - "${var.raw_path}"
+
+        - task_key: bronze_ingestion
+          depends_on:
+            - task_key: generate_mock_data
+          environment_key: *default_env
+          spark_python_task:
+            python_file: ./src/pipelines/bronze_ingestion.py
+            parameters:
+              - "--input-path"
+              - "${var.raw_path}"
+              - "--output-path"
+              - "${var.bronze_path}"
+
+        - task_key: silver_transformation
+          depends_on:
+            - task_key: bronze_ingestion
+          environment_key: *default_env
+          spark_python_task:
+            python_file: ./src/pipelines/silver_transformation.py
+            parameters:
+              - "--input-path"
+              - "${var.bronze_path}"
+              - "--output-path"
+              - "${var.silver_path}"
+
+        - task_key: gold_aggregation
+          depends_on:
+            - task_key: silver_transformation
+          environment_key: *default_env
+          spark_python_task:
+            python_file: ./src/pipelines/gold_aggregation.py
+            parameters:
+              - "--input-path"
+              - "${var.silver_path}"
+              - "--output-path"
+              - "${var.gold_path}"
+
+targets:
+  dev:
+    mode: development
+    default: true
+
+  prod:
+    mode: production
+    variables:
+      raw_path: /Volumes/prod_lakehouse/transactions/lakehouse_data/raw
+      bronze_path: /Volumes/prod_lakehouse/transactions/lakehouse_data/bronze
+      silver_path: /Volumes/prod_lakehouse/transactions/lakehouse_data/silver
+      gold_path: /Volumes/prod_lakehouse/transactions/lakehouse_data/gold
+    resources:
+      jobs:
+        medallion_transactions_job:
+          name: "[${bundle.target}] Medallion Financial Transactions Pipeline"
