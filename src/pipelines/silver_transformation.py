@@ -6,7 +6,8 @@ from delta.tables import DeltaTable
 
 
 # Import the root path of the project to the sys.path to allow for relative imports
-root_path = Path(__file__).resolve().parent.parent.parent
+script_path = Path(__file__).resolve() if "__file__" in globals() else Path(globals()["filename"]).resolve()
+root_path = script_path.parent.parent.parent
 if str(root_path) not in sys.path:
     sys.path.append(str(root_path))
 

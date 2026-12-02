@@ -4,7 +4,8 @@ from pathlib import Path
 import pyspark.sql.functions as F
 
 # Import the root path of the project to the sys.path to allow for relative imports
-root_path = Path(__file__).resolve().parent.parent.parent
+script_path = Path(__file__).resolve() if "__file__" in globals() else Path(globals()["filename"]).resolve()
+root_path = script_path.parent.parent.parent
 if str(root_path) not in sys.path:
     sys.path.append(str(root_path))
 
@@ -25,7 +26,7 @@ def ingest_raw_to_bronze(input_path: str, output_path: str):
     bronze_df = (
         raw_df
         .withColumn("_ingestion_timestamp", F.current_timestamp())
-        .withColumn("_source_file", F.input_file_name())
+        .withColumn("_source_file", F.col("_metadata.file_path"))
     )
 
     # Write to Delta format in the bronze layer 
